@@ -1,10 +1,14 @@
 name: Build
 
-# 构建都在本仓库（公开）执行，源仓库保持私有：用 FANTASY_DUEL_SRC 只读拉取源码。
+# run-name 带源提交 SHA：Actions 列表里直接看出构建的是哪个提交，
+# watch.yml 也用它去重。
+run-name: Build ${{ inputs.ref || github.sha }}
+
+# 构建在本仓库（公开）执行，源仓库保持私有：用 FANTASY_DUEL_SRC 只读拉取源码。
 # 触发方式：
-#   - 源仓库提交 → 源仓库的 .github/workflows/ci.yml 调 workflow_dispatch（默认 debug+release）
 #   - 手动 → Actions → Build → Run workflow，可指定源 ref 与 target
-#   - 改动本文件时自测
+#   - 自动 → watch.yml 轮询源仓库，发现未构建的提交时 dispatch 本工作流
+#   - 改动本文件时自测触发一次
 
 on:
   workflow_dispatch:

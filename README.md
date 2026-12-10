@@ -13,24 +13,20 @@
 
 子模块 `cpp/third/godot-cpp` 是公开仓库，由匿名身份拉取，不需要该 token。
 
-源仓库 `Daylily-Zeleen/fantasy-duel` 需要反向的一个 secret，用于提交后通知本仓库：
-
-| Secret | 说明 |
-|---|---|
-| `FANTASY_DUEL_CI_DISPATCH` | Fine-grained personal access token，仅授予 `Daylily-Zeleen/fantasy-duel-ci` 的 **Actions: Read and write** |
+源仓库不需要任何 secret 或工作流改动。
 
 ## 触发方式
 
-- 手动：Actions → `Build` → Run workflow，可指定源仓库的 ref（分支/标签/提交）与构建目标
-  （debug / release / 两者）。
-- 源仓库提交后触发：源仓库的 `.github/workflows/ci.yml` 在 push 时调用本仓库 `Build` 工作流的
-  `workflow_dispatch`，传入该次提交的 SHA，因此构建的就是对应提交。
-- 修改本仓库工作流文件时自动运行一次，用于验证工作流本身。
+源仓库是私有库，本仓库收不到它的 push 事件。因此由本仓库的 `Watch` 工作流主动轮询：
 
-私有源仓库无法被本仓库的 `push` 感知：跨仓库触发必须由持有本仓库写权限的一方发起
-（`workflow_dispatch` 需要 `Actions: write`）。因此，源仓库的 push 事件由源仓库自己的工作流转发。
+- `Watch` 每 10 分钟查一次源仓库 `master` 的最新提交。
+- 若该提交还没有对应的 `Build` 运行，就 `workflow_dispatch` 触发 `Build`（构建 debug + release）。
+- 去重依据 `Build` 的 run-name（含源提交 SHA），无需额外状态文件。
 
-同一平台的运行串行化：新运行会取消正在进行的旧运行。
+`Build` 也可以手动触发：Actions → `Build` → Run workflow，输入源仓库的 ref（分支/标签/提交）
+与构建目标（debug / release / 两者）。手动触发不受 `Watch` 去重影响。
+
+同一平台的运行串行化：新的 `Build` 取消正在进行的旧 `Build`；`Watch` 本身不重叠。
 
 ## 构建缓存
 
@@ -45,8 +41,14 @@ godot-cpp 的 SCons 内容寻址缓存存放在 `$SCONS_CACHE` 并持久化到 A
 
 `fantasy-duel-windows-x86_64`：`project/core/bin/windows` 中的 DLL（SConstruct 安装产物）。
 
+## 注意
+
+本仓库是公开仓库：Actions 日志与 artifact 对登录用户可见，而构建的源码来自私有仓库。
+源仓库内容不宜公开时，需要把本仓库转为私有，或改用自托管 runner。
+
 ## 现有工作流
 
 | 工作流 | 平台 | 说明 |
 |---|---|---|
+| `watch.yml` | — | 轮询源仓库，发现新提交就触发 `Build` |
 | `build.yml` | Windows x86_64 | MSVC 构建 debug / release GDExtension |
