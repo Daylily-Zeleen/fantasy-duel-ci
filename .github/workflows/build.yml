@@ -1,0 +1,110 @@
+name: Build
+
+# 源仓库 → Actions → 构建。源仓库私有，本仓库通过 FANTASY_DUEL_SRC 只读拉取。
+# 触发方式见 README：手动、repository_dispatch、或修改本文件时自测。
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Source ref (branch / tag / commit) of Daylily-Zeleen/fantasy-duel
+        type: string
+        default: master
+      targets:
+        description: Build targets
+        type: choice
+        options: [both, debug, release]
+        default: both
+  repository_dispatch:
+    types: [build]
+  push:
+    branches: [master]
+    paths: [".github/workflows/**"]
+
+# 同一平台只保留最新一次运行：新运行取消正在进行的旧运行。
+concurrency:
+  group: windows-x86_64
+  cancel-in-progress: true
+
+env:
+  PYTHONIOENCODING: utf8
+  PYTHONUTF8: "1"
+  # godot-cpp 只有在 SCONS_CACHE 存在时才启用内容寻址缓存。
+  SCONS_CACHE: ${{ github.workspace }}/.scons_cache
+
+defaults:
+  run:
+    shell: bash
+
+permissions:
+  contents: read
+
+jobs:
+  windows-x86_64:
+    name: Windows x86_64
+    runs-on: windows-2022
+    steps:
+      - name: Resolve parameters
+        id: params
+        run: |
+          echo "ref=${{ github.event.inputs.ref || github.event.client_payload.ref || 'master' }}" >> "$GITHUB_OUTPUT"
+          echo "targets=${{ github.event.inputs.targets || 'both' }}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout source
+        uses: actions/checkout@v7
+        with:
+          repository: Daylily-Zeleen/fantasy-duel
+          ref: ${{ steps.params.outputs.ref }}
+          token: ${{ secrets.FANTASY_DUEL_SRC }}
+          path: src
+          # 子模块是公开仓库，交给下一步匿名拉取，只读 PAT 不参与 godot-cpp 鉴权。
+          submodules: false
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Checkout submodules
+        run: git -C src submodule update --init --recursive
+
+      - name: Compute cache key
+        id: cache-key
+        run: |
+          echo "godot_cpp=$(git -C src rev-parse HEAD:cpp/third/godot-cpp)" >> "$GITHUB_OUTPUT"
+          echo "build_profile=$(sha256sum src/cpp/build_profile.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "image=${ImageVersion}" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Setup SCons
+        run: |
+          python -m pip install --disable-pip-version-check "scons==4.11.1"
+          scons --version
+
+      - name: Restore SCons cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.SCONS_CACHE }}
+          key: scons-windows-x86_64-${{ steps.cache-key.outputs.image }}-${{ steps.cache-key.outputs.godot_cpp }}-${{ steps.cache-key.outputs.build_profile }}
+          restore-keys: |
+            scons-windows-x86_64-${{ steps.cache-key.outputs.image }}-${{ steps.cache-key.outputs.godot_cpp }}-
+            scons-windows-x86_64-${{ steps.cache-key.outputs.image }}-
+            scons-windows-x86_64-
+
+      - name: Build template_debug
+        if: steps.params.outputs.targets != 'release'
+        working-directory: src/cpp
+        run: scons platform=windows arch=x86_64 target=template_debug -j"${NUMBER_OF_PROCESSORS:-4}"
+
+      - name: Build template_release
+        if: steps.params.outputs.targets != 'debug'
+        working-directory: src/cpp
+        run: scons platform=windows arch=x86_64 target=template_release -j"${NUMBER_OF_PROCESSORS:-4}"
+
+      - name: Upload libraries
+        uses: actions/upload-artifact@v7
+        with:
+          name: fantasy-duel-windows-x86_64
+          if-no-files-found: error
+          path: src/project/core/bin/windows/*.dll
