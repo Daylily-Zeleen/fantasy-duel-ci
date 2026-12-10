@@ -1,7 +1,10 @@
 name: Build
 
-# 源仓库 → Actions → 构建。源仓库私有，本仓库通过 FANTASY_DUEL_SRC 只读拉取。
-# 触发方式见 README：手动、repository_dispatch、或修改本文件时自测。
+# 构建都在本仓库（公开）执行，源仓库保持私有：用 FANTASY_DUEL_SRC 只读拉取源码。
+# 触发方式：
+#   - 源仓库提交 → 源仓库的 .github/workflows/ci.yml 调 workflow_dispatch（默认 debug+release）
+#   - 手动 → Actions → Build → Run workflow，可指定源 ref 与 target
+#   - 改动本文件时自测
 
 on:
   workflow_dispatch:
@@ -15,8 +18,6 @@ on:
         type: choice
         options: [both, debug, release]
         default: both
-  repository_dispatch:
-    types: [build]
   push:
     branches: [master]
     paths: [".github/workflows/**"]
@@ -47,7 +48,7 @@ jobs:
       - name: Resolve parameters
         id: params
         run: |
-          echo "ref=${{ github.event.inputs.ref || github.event.client_payload.ref || 'master' }}" >> "$GITHUB_OUTPUT"
+          echo "ref=${{ github.event.inputs.ref || 'master' }}" >> "$GITHUB_OUTPUT"
           echo "targets=${{ github.event.inputs.targets || 'both' }}" >> "$GITHUB_OUTPUT"
 
       - name: Checkout source
