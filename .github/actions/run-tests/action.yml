@@ -12,7 +12,6 @@ runs:
     - name: Run C++ tests
       shell: bash
       working-directory: src/project
-      timeout-minutes: 5
       run: |
         # 退出码经 SceneTree::quit 传递，失败即非 0。
         # 外层 timeout 兜底：扩展若没加载，进程会一直空转。
@@ -21,7 +20,6 @@ runs:
     - name: Run Godot tests
       shell: bash
       working-directory: src/project
-      timeout-minutes: 10
       run: |
         mkdir -p "${{ inputs.junit-dir }}"
         timeout 300 godot --headless --path . -s addons/gut/gut_cmdln.gd -gexit \
