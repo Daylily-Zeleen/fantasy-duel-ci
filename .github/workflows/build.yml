@@ -75,6 +75,9 @@ jobs:
         run: |
           echo "godot_cpp=$(git -C src rev-parse HEAD:cpp/third/godot-cpp)" >> "$GITHUB_OUTPUT"
           echo "build_profile=$(sha256sum src/cpp/build_profile.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          # 桥接代码由插件版本决定：插件变了，gen/gdext 的 obj 必须重建。
+          # 把它的哈希放进主键，内容变化时换新 key，actions/cache 才会保存新缓存。
+          echo "addons=$(sha256sum src/project/addons.toml | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           echo "image=${ImageVersion}" >> "$GITHUB_OUTPUT"
 
       - name: Setup Python
@@ -91,8 +94,9 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ${{ env.SCONS_CACHE }}
-          key: scons-windows-x86_64-${{ steps.cache-key.outputs.image }}-${{ steps.cache-key.outputs.godot_cpp }}-${{ steps.cache-key.outputs.build_profile }}
+          key: scons-windows-x86_64-${{ steps.cache-key.outputs.image }}-${{ steps.cache-key.outputs.godot_cpp }}-${{ steps.cache-key.outputs.build_profile }}-${{ steps.cache-key.outputs.addons }}
           restore-keys: |
+            scons-windows-x86_64-${{ steps.cache-key.outputs.image }}-${{ steps.cache-key.outputs.godot_cpp }}-${{ steps.cache-key.outputs.build_profile }}-
             scons-windows-x86_64-${{ steps.cache-key.outputs.image }}-${{ steps.cache-key.outputs.godot_cpp }}-
             scons-windows-x86_64-${{ steps.cache-key.outputs.image }}-
             scons-windows-x86_64-
@@ -107,32 +111,53 @@ jobs:
           restore-keys: |
             gdget-
 
+      # 外部二进制缓存：下载 + 解压约占 8 s，命中后只剩一次 PATH 写入。
+      - name: Cache gdget binary
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/gdget-install
+          key: gdget-bin-0.4.0-windows-x86_64
+
+      - name: Cache Godot binary
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/godot
+          key: godot-bin-4.8-rc1-windows-x86_64
+
       - name: Install gdget
         shell: pwsh
+        env:
+          GDGET_VERSION: "0.4.0"
         run: |
+          # 二进制本身也缓存：下载 + 解压约占 5 s，缓存命中后几乎免费。
           $zip = "gdget-x86_64-pc-windows-msvc.zip"
-          $base = "https://github.com/DevPrice/gdget/releases/download/v0.4.0"
+          $base = "https://github.com/DevPrice/gdget/releases/download/v$env:GDGET_VERSION"
           $work = Join-Path $env:RUNNER_TEMP "gdget-install"
-          New-Item -ItemType Directory -Force -Path $work | Out-Null
-          Push-Location $work
+          $bin = Join-Path $work "gdget"
+          $exe = Join-Path $bin "gdget.exe"
 
-          Invoke-WebRequest -Uri "$base/$zip" -OutFile $zip
-          Invoke-WebRequest -Uri "$base/SHA256SUMS" -OutFile SHA256SUMS
+          if (Test-Path $exe) {
+            Write-Host "gdget $env:GDGET_VERSION restored from cache"
+          } else {
+            New-Item -ItemType Directory -Force -Path $work | Out-Null
+            Push-Location $work
+            Invoke-WebRequest -Uri "$base/$zip" -OutFile $zip
+            Invoke-WebRequest -Uri "$base/SHA256SUMS" -OutFile SHA256SUMS
 
-          $actual = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
-          $expected = (Select-String -Path SHA256SUMS -Pattern "\s$([regex]::Escape($zip))$" |
-              Select-Object -First 1).Line.Split(' ')[0].Trim()
-          if ($actual -ne $expected) {
-            throw "checksum mismatch: got $actual, want $expected"
+            $actual = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
+            $expected = (Select-String -Path SHA256SUMS -Pattern "\s$([regex]::Escape($zip))$" |
+                Select-Object -First 1).Line.Split(' ')[0].Trim()
+            if ($actual -ne $expected) {
+              throw "checksum mismatch: got $actual, want $expected"
+            }
+
+            # windows-2022 的 Git Bash 没有 unzip；Expand-Archive 是内置的。
+            Expand-Archive -Path $zip -DestinationPath gdget -Force
+            Pop-Location
           }
 
-          # windows-2022 的 Git Bash 没有 unzip；Expand-Archive 是内置的。
-          Expand-Archive -Path $zip -DestinationPath gdget -Force
-          Pop-Location
-
-          $bin = Join-Path $work "gdget"
           $bin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-          & (Join-Path $bin "gdget.exe") --version
+          & $exe --version
 
       - name: Install addons
         working-directory: src/project
@@ -144,15 +169,20 @@ jobs:
       - name: Install Godot
         shell: pwsh
         run: |
-          $base = "https://github.com/godotengine/godot-builds/releases/download/4.8-rc1"
-          $zip = "Godot_v4.8-rc1_win64.exe.zip"
           $dir = Join-Path $env:RUNNER_TEMP "godot"
-          New-Item -ItemType Directory -Force -Path $dir | Out-Null
-          Invoke-WebRequest -Uri "$base/$zip" -OutFile (Join-Path $dir $zip)
-          Expand-Archive -Path (Join-Path $dir $zip) -DestinationPath $dir -Force
-          Move-Item -Force -Path (Join-Path $dir "Godot_v4.8-rc1_win64.exe") -Destination (Join-Path $dir "godot.exe")
+          $exe = Join-Path $dir "godot.exe"
+          if (-not (Test-Path $exe)) {
+            $base = "https://github.com/godotengine/godot-builds/releases/download/4.8-rc1"
+            $zip = "Godot_v4.8-rc1_win64.exe.zip"
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+            Invoke-WebRequest -Uri "$base/$zip" -OutFile (Join-Path $dir $zip)
+            Expand-Archive -Path (Join-Path $dir $zip) -DestinationPath $dir -Force
+            Move-Item -Force -Path (Join-Path $dir "Godot_v4.8-rc1_win64.exe") -Destination $exe
+          } else {
+            Write-Host "Godot 4.8-rc1 restored from cache"
+          }
           $dir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-          & (Join-Path $dir "godot.exe") --version
+          & $exe --version
 
       - name: Generate bridge code
         run: |
