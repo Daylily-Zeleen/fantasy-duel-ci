@@ -7,7 +7,7 @@ inputs:
     default: "0.4.0"
   godot-release:
     description: Godot 发行版本
-    default: "4.8-rc1"
+    default: "4.8-stable"
   scons-version:
     description: SCons 版本
     default: "4.11.1"
@@ -92,6 +92,7 @@ runs:
           asset="Godot_v${GODOT_RELEASE}_linux.x86_64.zip"
           inner="Godot_v${GODOT_RELEASE}_linux.x86_64"
         fi
+        echo "asset: $asset (inner: $inner)"
 
         if [ ! -x "$exe" ]; then
           base="https://github.com/godotengine/godot-builds/releases/download/$GODOT_RELEASE"

@@ -41,6 +41,8 @@ jobs:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
     # 同一平台只保留最新一次运行；放 job 级，避免两个平台互相取消。
+    # 兜底：卡死的步骤不能无限占用 runner。正常全量构建约 5 分钟。
+    timeout-minutes: 30
     concurrency:
       group: build-${{ matrix.platform }}
       cancel-in-progress: true
@@ -80,7 +82,7 @@ jobs:
           addons: ${{ steps.source.outputs.addons }}
           scons-cache: ${{ env.SCONS_CACHE }}
 
-      - uses: ./.github/actions/prepare-addons
+      - uses: ./.github/actions/prepare-project
         with:
           gdget-cache-dir: ${{ github.workspace }}/.gdget_cache
 
@@ -101,6 +103,14 @@ jobs:
         if: inputs.targets != 'release'
         working-directory: src/cpp
         run: scons platform=${{ matrix.scons_platform }} arch=x86_64 target=template_debug test=yes -j"$(nproc 2>/dev/null || echo "${NUMBER_OF_PROCESSORS:-4}")"
+
+      # .godot/ 不入库：非编辑器模式不重新扫描 .gdextension，只读 extension_list.cfg。
+      # 必须在构建之后导入：库存在时导入才不会报「dynamic library not found」。
+      - name: Import project
+        if: inputs.targets != 'release'
+        working-directory: src/project
+        timeout-minutes: 5
+        run: timeout 300 godot --headless --path . --import
 
       - uses: ./.github/actions/run-tests
         if: inputs.targets != 'release'
