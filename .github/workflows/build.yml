@@ -61,6 +61,9 @@ jobs:
             directory: linux
             extension: so
     steps:
+      # 本仓库自身的代码也要检出：下面的本地 action 定义在 .github/actions/ 里。
+      - uses: actions/checkout@v7
+
       - uses: ./.github/actions/checkout-source
         id: source
         with:
