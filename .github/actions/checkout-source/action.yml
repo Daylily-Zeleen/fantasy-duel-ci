@@ -1,0 +1,51 @@
+name: Checkout source
+description: 拉取私有源仓库与其子模块，并计算构建缓存键。
+
+inputs:
+  ref:
+    description: 源仓库的 ref
+    required: true
+  token:
+    description: 只读 PAT
+    required: true
+
+outputs:
+  godot_cpp:
+    description: godot-cpp 子模块提交
+    value: ${{ steps.key.outputs.godot_cpp }}
+  build_profile:
+    description: build_profile.json 的 sha256
+    value: ${{ steps.key.outputs.build_profile }}
+  addons:
+    description: addons.toml 的 sha256
+    value: ${{ steps.key.outputs.addons }}
+
+runs:
+  using: composite
+  steps:
+    - name: Checkout source
+      uses: actions/checkout@v7
+      with:
+        repository: Daylily-Zeleen/fantasy-duel
+        ref: ${{ inputs.ref }}
+        token: ${{ inputs.token }}
+        path: src
+        # godot-cpp 是公开子模块，交给下一步匿名拉取，只读 PAT 不参与它的鉴权。
+        submodules: false
+        persist-credentials: false
+        fetch-depth: 1
+
+    - name: Checkout submodules
+      shell: bash
+      run: git -C src submodule update --init --recursive
+
+    - name: Compute cache key
+      id: key
+      shell: bash
+      run: |
+        echo "godot_cpp=$(git -C src rev-parse HEAD:cpp/third/godot-cpp)" >> "$GITHUB_OUTPUT"
+        # sha256sum 在 PowerShell 下输出格式不稳定（二进制模式 * 前缀、CRLF），
+        # 因此统一用 Python 计算，两个平台行为一致。
+        hash_file() { python -c "import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())" "$1"; }
+        echo "build_profile=$(hash_file src/cpp/build_profile.json)" >> "$GITHUB_OUTPUT"
+        echo "addons=$(hash_file src/project/addons.toml)" >> "$GITHUB_OUTPUT"

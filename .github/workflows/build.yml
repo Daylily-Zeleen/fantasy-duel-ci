@@ -1,14 +1,11 @@
 name: Build
 
-# run-name 带源提交 SHA：Actions 列表里直接看出构建的是哪个提交，
-# watch.yml 也用它去重。
+# run-name 带源提交 SHA：Actions 列表里直接看出构建的是哪个提交，watch.yml 也用它去重。
 run-name: Build ${{ inputs.ref || github.sha }}
 
 # 构建在本仓库（公开）执行，源仓库保持私有：用 FANTASY_DUEL_SRC 只读拉取源码。
-# 触发方式：
-#   - 手动 → Actions → Build → Run workflow，可指定源 ref 与 target
-#   - 自动 → watch.yml 轮询源仓库，发现未构建的提交时 dispatch 本工作流
-#   - 改动本文件时自测触发一次
+# 触发：手动 Workflow Dispatch、watch.yml 轮询、本目录自身改动。
+# 多平台的公共步骤在 .github/actions/ 下，平台差异走 matrix。
 
 on:
   workflow_dispatch:
@@ -24,12 +21,7 @@ on:
         default: both
   push:
     branches: [master]
-    paths: [".github/workflows/**"]
-
-# 同一平台只保留最新一次运行：新运行取消正在进行的旧运行。
-concurrency:
-  group: windows-x86_64
-  cancel-in-progress: true
+    paths: [".github/workflows/**", ".github/actions/**"]
 
 env:
   PYTHONIOENCODING: utf8
@@ -45,179 +37,86 @@ permissions:
   contents: read
 
 jobs:
-  windows-x86_64:
-    name: Windows x86_64
-    runs-on: windows-2022
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    # 同一平台只保留最新一次运行；放 job 级，避免两个平台互相取消。
+    concurrency:
+      group: build-${{ matrix.platform }}
+      cancel-in-progress: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x86_64
+            runner: windows-2022
+            platform: windows-x86_64
+            scons_platform: windows
+            directory: windows
+            extension: dll
+          - name: Linux x86_64
+            runner: ubuntu-24.04
+            platform: linux-x86_64
+            scons_platform: linux
+            directory: linux
+            extension: so
     steps:
-      - name: Resolve parameters
-        id: params
-        run: |
-          echo "ref=${{ github.event.inputs.ref || 'master' }}" >> "$GITHUB_OUTPUT"
-          echo "targets=${{ github.event.inputs.targets || 'both' }}" >> "$GITHUB_OUTPUT"
-
-      - name: Checkout source
-        uses: actions/checkout@v7
+      - uses: ./.github/actions/checkout-source
+        id: source
         with:
-          repository: Daylily-Zeleen/fantasy-duel
-          ref: ${{ steps.params.outputs.ref }}
+          ref: ${{ inputs.ref || 'master' }}
           token: ${{ secrets.FANTASY_DUEL_SRC }}
-          path: src
-          # 子模块是公开仓库，交给下一步匿名拉取，只读 PAT 不参与 godot-cpp 鉴权。
-          submodules: false
-          persist-credentials: false
-          fetch-depth: 1
 
-      - name: Checkout submodules
-        run: git -C src submodule update --init --recursive
+      - uses: ./.github/actions/setup-toolchain
 
-      - name: Compute cache key
-        id: cache-key
-        shell: pwsh
-        run: |
-          # 用 PowerShell 算哈希：Git Bash 的 sha256sum 输出格式（* 前缀、CRLF）不稳定。
-          function Get-Sha256([string]$Path) {
-            if (-not (Test-Path $Path)) { throw "missing $Path" }
-            (Get-FileHash -Algorithm SHA256 $Path).Hash.ToLower()
-          }
-          "godot_cpp=$(git -C src rev-parse HEAD:cpp/third/godot-cpp)" >> $env:GITHUB_OUTPUT
-          "build_profile=$(Get-Sha256 'src/cpp/build_profile.json')"   >> $env:GITHUB_OUTPUT
-          # 桥接代码由插件版本决定：插件变了，gen/gdext 的 obj 必须重建。
-          # 把它的哈希放进主键，内容变化时换新 key，actions/cache 才会保存新缓存。
-          "addons=$(Get-Sha256 'src/project/addons.toml')"             >> $env:GITHUB_OUTPUT
-
-      - name: Setup Python
-        uses: actions/setup-python@v7
+      - uses: ./.github/actions/restore-caches
         with:
-          python-version: "3.13"
+          platform: ${{ matrix.platform }}
+          godot-cpp: ${{ steps.source.outputs.godot_cpp }}
+          build-profile: ${{ steps.source.outputs.build_profile }}
+          addons: ${{ steps.source.outputs.addons }}
+          scons-cache: ${{ env.SCONS_CACHE }}
 
-      - name: Setup SCons
-        run: |
-          python -m pip install --disable-pip-version-check "scons==4.11.1"
-          scons --version
-
-      - name: Restore SCons cache
-        uses: actions/cache@v6
+      - uses: ./.github/actions/prepare-addons
         with:
-          path: ${{ env.SCONS_CACHE }}
-          # 主键不放 ImageVersion：runner 镜像号每次预置都不同，放进去会让缓存永不命中。
-          # 镜像变化最多导致一次 obj 失效，SCons 的 MD5 决策会自行发现不匹配并重编。
-          key: scons-windows-x86_64-${{ steps.cache-key.outputs.godot_cpp }}-${{ steps.cache-key.outputs.build_profile }}-${{ steps.cache-key.outputs.addons }}
-          restore-keys: |
-            scons-windows-x86_64-${{ steps.cache-key.outputs.godot_cpp }}-${{ steps.cache-key.outputs.build_profile }}-
-            scons-windows-x86_64-${{ steps.cache-key.outputs.godot_cpp }}-
-            scons-windows-x86_64-
+          gdget-cache-dir: ${{ github.workspace }}/.gdget_cache
 
-      # 插件不入库：按 addons.toml 里钉住的 sha256 复现，校验失败不会改动 addons/。
-      # 缓存目录用 GDGET_CACHE_DIR 显式指定：Actions 的 env 上下文里没有 LOCALAPPDATA。
-      - name: Cache addon archives
-        uses: actions/cache@v6
-        with:
-          path: ${{ github.workspace }}/.gdget_cache
-          key: gdget-${{ hashFiles('src/project/addons.toml') }}
-          restore-keys: |
-            gdget-
-
-      # 外部二进制缓存：下载 + 解压约占 8 s，命中后只剩一次 PATH 写入。
-      - name: Cache gdget binary
-        uses: actions/cache@v6
-        with:
-          path: ${{ runner.temp }}/gdget-install
-          key: gdget-bin-0.4.0-windows-x86_64
-
-      - name: Cache Godot binary
-        uses: actions/cache@v6
-        with:
-          path: ${{ runner.temp }}/godot
-          key: godot-bin-4.8-rc1-windows-x86_64
-
-      - name: Install gdget
-        shell: pwsh
-        env:
-          GDGET_VERSION: "0.4.0"
+      # 分层约束用静态检查守住，不靠断言式「测试」。
+      - name: Check layering
         run: |
-          # 二进制本身也缓存：下载 + 解压约占 5 s，缓存命中后几乎免费。
-          $zip = "gdget-x86_64-pc-windows-msvc.zip"
-          $base = "https://github.com/DevPrice/gdget/releases/download/v$env:GDGET_VERSION"
-          $work = Join-Path $env:RUNNER_TEMP "gdget-install"
-          $bin = Join-Path $work "gdget"
-          $exe = Join-Path $bin "gdget.exe"
+          if grep -rn "godot_cpp" src/cpp/src/gameplay/core/ 2>/dev/null; then
+            echo "::error::gameplay/core must stay free of godot_cpp includes"
+            exit 1
+          fi
+          if grep -rn "doctest" src/cpp/src/ --include=*.cpp --include=*.h; then
+            echo "::error::doctest leaked into src/"
+            exit 1
+          fi
 
-          if (Test-Path $exe) {
-            Write-Host "gdget $env:GDGET_VERSION restored from cache"
-          } else {
-            New-Item -ItemType Directory -Force -Path $work | Out-Null
-            Push-Location $work
-            Invoke-WebRequest -Uri "$base/$zip" -OutFile $zip
-            Invoke-WebRequest -Uri "$base/SHA256SUMS" -OutFile SHA256SUMS
+      # 测试构建独立于发布构建：test=yes 会多编译 cpp/test/，产物不同不能复用。
+      - name: Build tests
+        if: inputs.targets != 'release'
+        working-directory: src/cpp
+        run: scons platform=${{ matrix.scons_platform }} arch=x86_64 target=template_debug test=yes -j"$(nproc 2>/dev/null || echo "${NUMBER_OF_PROCESSORS:-4}")"
 
-            $actual = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
-            $expected = (Select-String -Path SHA256SUMS -Pattern "\s$([regex]::Escape($zip))$" |
-                Select-Object -First 1).Line.Split(' ')[0].Trim()
-            if ($actual -ne $expected) {
-              throw "checksum mismatch: got $actual, want $expected"
-            }
-
-            # windows-2022 的 Git Bash 没有 unzip；Expand-Archive 是内置的。
-            Expand-Archive -Path $zip -DestinationPath gdget -Force
-            Pop-Location
-          }
-
-          $bin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-          & $exe --version
-
-      - name: Install addons
-        working-directory: src/project
-        env:
-          GDGET_CACHE_DIR: ${{ github.workspace }}/.gdget_cache
-        run: gdget sync
-
-      # 桥接代码也不入库：装好插件后从扩展重新生成。
-      - name: Install Godot
-        shell: pwsh
-        run: |
-          $dir = Join-Path $env:RUNNER_TEMP "godot"
-          $exe = Join-Path $dir "godot.exe"
-          if (-not (Test-Path $exe)) {
-            $base = "https://github.com/godotengine/godot-builds/releases/download/4.8-rc1"
-            $zip = "Godot_v4.8-rc1_win64.exe.zip"
-            New-Item -ItemType Directory -Force -Path $dir | Out-Null
-            Invoke-WebRequest -Uri "$base/$zip" -OutFile (Join-Path $dir $zip)
-            Expand-Archive -Path (Join-Path $dir $zip) -DestinationPath $dir -Force
-            Move-Item -Force -Path (Join-Path $dir "Godot_v4.8-rc1_win64.exe") -Destination $exe
-          } else {
-            Write-Host "Godot 4.8-rc1 restored from cache"
-          }
-          $dir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-          & $exe --version
-
-      - name: Generate bridge code
-        run: |
-          # Godot 4.8-rc1 官方发行版在 headless 退出时会段错误，但产物在此之前已写完。
-          # 因此不信任退出码，改为断言产物；生成失败时文件数对不上，断言会失败。
-          godot --headless --path src/project \
-            --script res://addons/gdext_bridge_generator/bridge_cli.gd -- --use-config \
-            || echo "::warning::godot exited non-zero (known 4.8-rc1 headless exit crash)"
-          count=$(find src/cpp/gen/gdext -name '*.cpp' | wc -l)
-          echo "bridge code generated: $count cpp files"
-          test -f src/cpp/gen/gdext/gd-eos/eos.cpp
-          test -f src/cpp/gen/gdext/godotsteam/steam.cpp
-          test -f src/cpp/gen/gdext/gdext_helper.hpp
-          # gd-eos 313 + godotsteam 4，少一个都说明生成不完整
-          test "$count" -eq 317
+      - uses: ./.github/actions/run-tests
+        if: inputs.targets != 'release'
+        with:
+          junit-dir: ${{ runner.temp }}
 
       - name: Build template_debug
-        if: steps.params.outputs.targets != 'release'
+        if: inputs.targets != 'release'
         working-directory: src/cpp
-        run: scons platform=windows arch=x86_64 target=template_debug -j"${NUMBER_OF_PROCESSORS:-4}"
+        run: scons platform=${{ matrix.scons_platform }} arch=x86_64 target=template_debug -j"$(nproc 2>/dev/null || echo "${NUMBER_OF_PROCESSORS:-4}")"
 
       - name: Build template_release
-        if: steps.params.outputs.targets != 'debug'
+        if: inputs.targets != 'debug'
         working-directory: src/cpp
-        run: scons platform=windows arch=x86_64 target=template_release -j"${NUMBER_OF_PROCESSORS:-4}"
+        run: scons platform=${{ matrix.scons_platform }} arch=x86_64 target=template_release -j"$(nproc 2>/dev/null || echo "${NUMBER_OF_PROCESSORS:-4}")"
 
       - name: Upload libraries
         uses: actions/upload-artifact@v7
         with:
-          name: fantasy-duel-windows-x86_64
+          name: fantasy-duel-${{ matrix.platform }}
           if-no-files-found: error
-          path: src/project/core/bin/windows/*.dll
+          path: src/project/core/bin/${{ matrix.directory }}/*.${{ matrix.extension }}

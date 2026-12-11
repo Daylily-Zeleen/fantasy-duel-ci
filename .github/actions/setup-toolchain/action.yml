@@ -1,0 +1,102 @@
+name: Setup toolchain
+description: 安装 Python、SCons、gdget 与 Godot（按 runner 平台选择发行包）。
+
+inputs:
+  gdget-version:
+    description: gdget 版本
+    default: "0.4.0"
+  godot-release:
+    description: Godot 发行版本
+    default: "4.8-rc1"
+  scons-version:
+    description: SCons 版本
+    default: "4.11.1"
+
+runs:
+  using: composite
+  steps:
+    - name: Setup Python
+      uses: actions/setup-python@v7
+      with:
+        python-version: "3.13"
+
+    - name: Install build tools
+      shell: bash
+      run: |
+        if [ "$RUNNER_OS" = "Linux" ]; then
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential
+        fi
+        python -m pip install --disable-pip-version-check "scons==${{ inputs.scons-version }}"
+        scons --version
+
+    - name: Cache gdget binary
+      uses: actions/cache@v6
+      with:
+        path: ${{ runner.temp }}/gdget-install
+        key: gdget-bin-${{ inputs.gdget-version }}-${{ runner.os }}-${{ runner.arch }}
+
+    - name: Install gdget
+      shell: bash
+      env:
+        GDGET_VERSION: ${{ inputs.gdget-version }}
+      run: |
+        work="$RUNNER_TEMP/gdget-install"
+        bin="$work/bin"
+        if [ "$RUNNER_OS" = "Windows" ]; then
+          exe="$bin/gdget.exe"
+          [ -x "$exe" ] && { echo "$bin" >> "$GITHUB_PATH"; "$exe" --version; exit 0; }
+          asset="gdget-x86_64-pc-windows-msvc.zip"
+        else
+          exe="$bin/gdget"
+          [ -x "$exe" ] && { echo "$bin" >> "$GITHUB_PATH"; "$exe" --version; exit 0; }
+          asset="gdget-x86_64-unknown-linux-musl.tar.gz"
+        fi
+
+        base="https://github.com/DevPrice/gdget/releases/download/v$GDGET_VERSION"
+        mkdir -p "$bin" && cd "$work"
+        curl -fsSLO "$base/$asset"
+        curl -fsSLO "$base/SHA256SUMS"
+        actual=$(sha256sum "$asset" | cut -d' ' -f1)
+        expected=$(awk -v a="$asset" '$2 == a { print $1 }' SHA256SUMS | head -1)
+        [ "$actual" = "$expected" ] || { echo "::error::checksum mismatch for $asset"; exit 1; }
+
+        case "$asset" in
+          *.zip) unzip -o -q "$asset" -d "$bin" ;;
+          *.tar.gz) tar -xzf "$asset" -C "$bin" ;;
+        esac
+        chmod +x "$exe" 2>/dev/null || true
+        echo "$bin" >> "$GITHUB_PATH"
+        "$exe" --version
+
+    - name: Cache Godot binary
+      uses: actions/cache@v6
+      with:
+        path: ${{ runner.temp }}/godot
+        key: godot-bin-${{ inputs.godot-release }}-${{ runner.os }}-${{ runner.arch }}
+
+    - name: Install Godot
+      shell: bash
+      env:
+        GODOT_RELEASE: ${{ inputs.godot-release }}
+      run: |
+        dir="$RUNNER_TEMP/godot"
+        if [ "$RUNNER_OS" = "Windows" ]; then
+          exe="$dir/godot.exe"
+          asset="Godot_v${GODOT_RELEASE}_win64.exe.zip"
+          inner="Godot_v${GODOT_RELEASE}_win64.exe"
+        else
+          exe="$dir/godot"
+          asset="Godot_v${GODOT_RELEASE}_linux.x86_64.zip"
+          inner="Godot_v${GODOT_RELEASE}_linux.x86_64"
+        fi
+
+        if [ ! -x "$exe" ]; then
+          base="https://github.com/godotengine/godot-builds/releases/download/$GODOT_RELEASE"
+          mkdir -p "$dir"
+          curl -fsSL "$base/$asset" -o "$dir/$asset"
+          (cd "$dir" && unzip -o -q "$asset" && mv "$inner" "$(basename "$exe")")
+          chmod +x "$exe" 2>/dev/null || true
+        fi
+        echo "$dir" >> "$GITHUB_PATH"
+        "$exe" --version

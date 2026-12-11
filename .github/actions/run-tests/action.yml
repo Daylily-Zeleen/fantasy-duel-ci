@@ -1,0 +1,31 @@
+name: Run tests
+description: 运行 C++ doctest 与 Godot 侧 GUT 测试。
+
+inputs:
+  junit-dir:
+    description: GUT JUnit 报告的输出目录
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Run C++ tests
+      shell: bash
+      working-directory: src/project
+      run: |
+        # 退出码经 SceneTree::quit 传递，失败即非 0。
+        godot --headless --path . -- --fd-test
+
+    - name: Import project
+      shell: bash
+      working-directory: src/project
+      # GUT 依赖导入生成的 global_script_class_cache.cfg，否则拒绝运行。
+      run: godot --headless --path . --import
+
+    - name: Run Godot tests
+      shell: bash
+      working-directory: src/project
+      run: |
+        mkdir -p "${{ inputs.junit-dir }}"
+        godot --headless --path . -s addons/gut/gut_cmdln.gd -gexit \
+          -gjunit_xml_file="${{ inputs.junit-dir }}/gut-results.xml"

@@ -1,0 +1,42 @@
+name: Restore caches
+description: 恢复 SCons 对象缓存与插件归档缓存。
+
+inputs:
+  platform:
+    description: 平台名，用于区分缓存（windows-x86_64 / linux-x86_64）
+    required: true
+  godot-cpp:
+    description: godot-cpp 子模块提交
+    required: true
+  build-profile:
+    description: build_profile.json 的 sha256
+    required: true
+  addons:
+    description: addons.toml 的 sha256
+    required: true
+  scons-cache:
+    description: SCONS_CACHE 目录
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Restore SCons cache
+      uses: actions/cache@v6
+      with:
+        path: ${{ inputs.scons-cache }}
+        # 主键不放 runner 镜像号：它每次预置都不同，会让缓存永不命中。
+        # 镜像变化最多导致一次 obj 失效，SCons 的 MD5 决策会自行发现不匹配。
+        key: scons-${{ inputs.platform }}-${{ inputs.godot-cpp }}-${{ inputs.build-profile }}-${{ inputs.addons }}
+        restore-keys: |
+          scons-${{ inputs.platform }}-${{ inputs.godot-cpp }}-${{ inputs.build-profile }}-
+          scons-${{ inputs.platform }}-${{ inputs.godot-cpp }}-
+          scons-${{ inputs.platform }}-
+
+    - name: Restore addon archives
+      uses: actions/cache@v6
+      with:
+        path: ${{ github.workspace }}/.gdget_cache
+        key: gdget-${{ inputs.platform }}-${{ inputs.addons }}
+        restore-keys: |
+          gdget-${{ inputs.platform }}-
