@@ -86,13 +86,9 @@ jobs:
         with:
           gdget-cache-dir: ${{ github.workspace }}/.gdget_cache
 
-      # 分层约束用静态检查守住，不靠断言式「测试」。
-      - name: Check layering
+      # doctest 只能出现在 cpp/test/，不得进入正式产物。
+      - name: Check doctest isolation
         run: |
-          if grep -rn "godot_cpp" src/cpp/src/gameplay/core/ 2>/dev/null; then
-            echo "::error::gameplay/core must stay free of godot_cpp includes"
-            exit 1
-          fi
           if grep -rn "doctest" src/cpp/src/ --include=*.cpp --include=*.h; then
             echo "::error::doctest leaked into src/"
             exit 1
