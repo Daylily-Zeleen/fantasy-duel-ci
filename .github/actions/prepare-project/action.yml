@@ -1,5 +1,5 @@
 name: Prepare project
-description: 复现插件、生成桥接代码，并完成项目导入。
+description: 按 addons.toml 复现插件，并从扩展重新生成桥接代码。
 
 inputs:
   gdget-cache-dir:
