@@ -98,26 +98,37 @@ jobs:
             scons-windows-x86_64-
 
       # 插件不入库：按 addons.toml 里钉住的 sha256 复现，校验失败不会改动 addons/。
+      # 缓存目录用 GDGET_CACHE_DIR 显式指定：Actions 的 env 上下文里没有 LOCALAPPDATA。
       - name: Cache addon archives
         uses: actions/cache@v6
         with:
-          path: ${{ env.LOCALAPPDATA }}/gdget
+          path: ${{ github.workspace }}/.gdget_cache
           key: gdget-${{ hashFiles('src/project/addons.toml') }}
           restore-keys: |
             gdget-
 
       - name: Install gdget
+        env:
+          ZIP: gdget-x86_64-pc-windows-msvc.zip
         run: |
-          curl -fsSL -o "$RUNNER_TEMP/gdget.zip" \
-            https://github.com/DevPrice/gdget/releases/download/v0.4.0/gdget-x86_64-pc-windows-msvc.zip
-          curl -fsSL -o "$RUNNER_TEMP/SHA256SUMS" \
-            https://github.com/DevPrice/gdget/releases/download/v0.4.0/SHA256SUMS
-          (cd "$RUNNER_TEMP" && grep 'gdget-x86_64-pc-windows-msvc.zip' SHA256SUMS | sha256sum -c -)
-          unzip -o -q "$RUNNER_TEMP/gdget.zip" -d "$RUNNER_TEMP/gdget"
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o "$ZIP" "https://github.com/DevPrice/gdget/releases/download/v0.4.0/$ZIP"
+          curl -fsSL -o SHA256SUMS https://github.com/DevPrice/gdget/releases/download/v0.4.0/SHA256SUMS
+          # Git Bash 下 `sha256sum -c` 会把文件名拼成 Windows 路径，直接比哈希更稳。
+          actual=$(sha256sum "$ZIP" | cut -d' ' -f1)
+          expected=$(grep " $ZIP\$" SHA256SUMS | cut -d' ' -f1)
+          if [ "$actual" != "$expected" ]; then
+            echo "checksum mismatch: got $actual, want $expected" >&2
+            exit 1
+          fi
+          unzip -o -q "$ZIP" -d gdget
           echo "$RUNNER_TEMP/gdget" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/gdget/gdget.exe" --version
 
       - name: Install addons
         working-directory: src/project
+        env:
+          GDGET_CACHE_DIR: ${{ github.workspace }}/.gdget_cache
         run: gdget sync
 
       # 桥接代码也不入库：装好插件后从扩展重新生成。
