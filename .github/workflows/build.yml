@@ -97,6 +97,47 @@ jobs:
             scons-windows-x86_64-${{ steps.cache-key.outputs.image }}-
             scons-windows-x86_64-
 
+      # 插件不入库：按 addons.toml 里钉住的 sha256 复现，校验失败不会改动 addons/。
+      - name: Cache addon archives
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.LOCALAPPDATA }}/gdget
+          key: gdget-${{ hashFiles('src/project/addons.toml') }}
+          restore-keys: |
+            gdget-
+
+      - name: Install gdget
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/gdget.zip" \
+            https://github.com/DevPrice/gdget/releases/download/v0.4.0/gdget-x86_64-pc-windows-msvc.zip
+          curl -fsSL -o "$RUNNER_TEMP/SHA256SUMS" \
+            https://github.com/DevPrice/gdget/releases/download/v0.4.0/SHA256SUMS
+          (cd "$RUNNER_TEMP" && grep 'gdget-x86_64-pc-windows-msvc.zip' SHA256SUMS | sha256sum -c -)
+          unzip -o -q "$RUNNER_TEMP/gdget.zip" -d "$RUNNER_TEMP/gdget"
+          echo "$RUNNER_TEMP/gdget" >> "$GITHUB_PATH"
+
+      - name: Install addons
+        working-directory: src/project
+        run: gdget sync
+
+      # 桥接代码也不入库：装好插件后从扩展重新生成。
+      - name: Install Godot
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/godot.zip" \
+            https://github.com/godotengine/godot-builds/releases/download/4.8-rc1/Godot_v4.8-rc1_win64.exe.zip
+          mkdir -p "$RUNNER_TEMP/godot"
+          unzip -o -q "$RUNNER_TEMP/godot.zip" -d "$RUNNER_TEMP/godot"
+          mv "$RUNNER_TEMP/godot/Godot_v4.8-rc1_win64.exe" "$RUNNER_TEMP/godot/godot.exe"
+          echo "$RUNNER_TEMP/godot" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/godot/godot.exe" --version
+
+      - name: Generate bridge code
+        run: |
+          godot --headless --path src/project \
+            --script res://addons/gdext_bridge_generator/bridge_cli.gd -- --use-config
+          test -f src/cpp/gen/gdext/gd-eos/eos.cpp
+          test -f src/cpp/gen/gdext/godotsteam/steam.cpp
+
       - name: Build template_debug
         if: steps.params.outputs.targets != 'release'
         working-directory: src/cpp
