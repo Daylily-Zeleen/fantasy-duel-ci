@@ -61,10 +61,12 @@ runs:
         expected=$(awk -v a="$asset" '$2 == a { print $1 }' SHA256SUMS | head -1)
         [ "$actual" = "$expected" ] || { echo "::error::checksum mismatch for $asset"; exit 1; }
 
-        case "$asset" in
-          *.zip) unzip -o -q "$asset" -d "$bin" ;;
-          *.tar.gz) tar -xzf "$asset" -C "$bin" ;;
-        esac
+        # windows-2022 的 Git Bash 没有 unzip，用 PowerShell 的 Expand-Archive。
+        if [ "$RUNNER_OS" = "Windows" ]; then
+          powershell -NoProfile -Command "Expand-Archive -Path '$asset' -DestinationPath '$bin' -Force"
+        else
+          tar -xzf "$asset" -C "$bin"
+        fi
         chmod +x "$exe" 2>/dev/null || true
         echo "$bin" >> "$GITHUB_PATH"
         "$exe" --version
@@ -95,7 +97,12 @@ runs:
           base="https://github.com/godotengine/godot-builds/releases/download/$GODOT_RELEASE"
           mkdir -p "$dir"
           curl -fsSL "$base/$asset" -o "$dir/$asset"
-          (cd "$dir" && unzip -o -q "$asset" && mv "$inner" "$(basename "$exe")")
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            powershell -NoProfile -Command "Expand-Archive -Path '$dir/$asset' -DestinationPath '$dir' -Force"
+          else
+            (cd "$dir" && unzip -o -q "$asset")
+          fi
+          mv "$dir/$inner" "$exe"
           chmod +x "$exe" 2>/dev/null || true
         fi
         echo "$dir" >> "$GITHUB_PATH"
