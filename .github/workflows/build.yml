@@ -156,10 +156,18 @@ jobs:
 
       - name: Generate bridge code
         run: |
+          # Godot 4.8-rc1 官方发行版在 headless 退出时会段错误，但产物在此之前已写完。
+          # 因此不信任退出码，改为断言产物；生成失败时文件数对不上，断言会失败。
           godot --headless --path src/project \
-            --script res://addons/gdext_bridge_generator/bridge_cli.gd -- --use-config
+            --script res://addons/gdext_bridge_generator/bridge_cli.gd -- --use-config \
+            || echo "::warning::godot exited non-zero (known 4.8-rc1 headless exit crash)"
+          count=$(find src/cpp/gen/gdext -name '*.cpp' | wc -l)
+          echo "bridge code generated: $count cpp files"
           test -f src/cpp/gen/gdext/gd-eos/eos.cpp
           test -f src/cpp/gen/gdext/godotsteam/steam.cpp
+          test -f src/cpp/gen/gdext/gdext_helper.hpp
+          # gd-eos 313 + godotsteam 4，少一个都说明生成不完整
+          test "$count" -eq 317
 
       - name: Build template_debug
         if: steps.params.outputs.targets != 'release'
